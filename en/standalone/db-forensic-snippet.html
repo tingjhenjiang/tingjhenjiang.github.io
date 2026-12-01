@@ -1,0 +1,1089 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>j DB Forensic — MSSQL 2025 Dual-Stream Forensic Architecture</title>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"
+          integrity="sha384-ZZ1pncU3bQe8y31yfZdMFdSpttDoPmOZg2wguVK9almUodir1PghgT0eY7Mrty8H"
+          crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js"
+          integrity="sha384-en/ztfPSRkGfME4KIm05joYXynqzUgbsG5nMrj/xEFAHXkeZfO3yMK8QQ+mP7p1/"
+          crossorigin="anonymous"></script>
+  <style>
+    :root {
+      --bg-canvas: #020617;
+      --bg-card: #0f172a;
+      --bg-elevated: #1e293b;
+      --border-subtle: #334155;
+      --text-primary: #f8fafc;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+
+      --c-frontend: #22d3ee;
+      --c-frontend-bg: rgba(8, 51, 68, 0.55);
+      --c-backend: #34d399;
+      --c-backend-bg: rgba(6, 78, 59, 0.55);
+      --c-db: #a78bfa;
+      --c-db-bg: rgba(76, 29, 149, 0.50);
+      --c-cloud: #fbbf24;
+      --c-cloud-bg: rgba(120, 53, 15, 0.45);
+      --c-sec: #fb7185;
+      --c-sec-bg: rgba(136, 19, 55, 0.55);
+      --c-bus: #fb923c;
+      --c-bus-bg: rgba(251, 146, 60, 0.35);
+      --c-ext: #cbd5e1;
+      --c-ext-bg: rgba(30, 41, 59, 0.78);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: 'JetBrains Mono', monospace;
+      padding: 24px;
+      min-height: 100vh;
+    }
+
+    .container {
+      max-width: 1320px;
+      margin: 0 auto;
+    }
+
+    /* Header */
+    .header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 18px;
+      flex-wrap: wrap;
+    }
+
+    .title-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .title-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .pulse-dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--c-backend);
+      box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.7);
+      animation: pulse 2s infinite;
+      flex-shrink: 0;
+    }
+
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.7); }
+      70% { box-shadow: 0 0 0 10px rgba(52, 211, 153, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+    }
+
+    h1 {
+      font-size: 20px;
+      font-weight: 700;
+      color: var(--text-primary);
+      letter-spacing: -0.01em;
+    }
+
+    .subtitle {
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    /* Export Toolbar */
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      position: relative;
+    }
+
+    .toolbar-actions {
+      display: none;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .toolbar.open .toolbar-actions {
+      display: flex;
+    }
+
+    .toolbar-btn, .toolbar-toggle {
+      background: var(--bg-card);
+      color: var(--text-primary);
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-family: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+
+    .toolbar-btn:hover, .toolbar-toggle:hover {
+      background: var(--bg-elevated);
+      border-color: var(--c-frontend);
+    }
+
+    /* Interactive Filter Bar */
+    .filter-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+
+    .filter-label {
+      font-size: 11px;
+      color: var(--text-secondary);
+      margin-right: 4px;
+    }
+
+    .filter-pill {
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-subtle);
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-family: inherit;
+      font-size: 11px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .filter-pill:hover {
+      border-color: var(--c-frontend);
+      color: var(--text-primary);
+    }
+
+    .filter-pill.active {
+      background: rgba(34, 211, 238, 0.18);
+      border-color: var(--c-frontend);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    /* Main Diagram Card */
+    .diagram-card {
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 16px;
+      overflow-x: auto;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    }
+
+    .diagram-stage {
+      position: relative;
+      width: 1240px;
+      height: 820px;
+      margin: 0 auto;
+      background: var(--bg-canvas);
+    }
+
+    .diagram-svg {
+      position: absolute;
+      inset: 0;
+      width: 1240px;
+      height: 820px;
+      pointer-events: none;
+    }
+
+    /* HTML Component Nodes layered cleanly over SVG edges */
+    .node {
+      position: absolute;
+      border-radius: 8px;
+      background-color: #0f172a;
+      cursor: pointer;
+      transition: transform 0.15s ease, box-shadow 0.15s ease, opacity 0.2s ease;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    .node-inner {
+      width: 100%;
+      height: 100%;
+      padding: 8px 10px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      border-radius: 7px;
+    }
+
+    .node-inner.centered {
+      flex-direction: column;
+      justify-content: center;
+      text-align: center;
+      gap: 3px;
+    }
+
+    .node:hover {
+      transform: translateY(-2px);
+      z-index: 20;
+    }
+
+    .node.selected {
+      box-shadow: 0 0 0 2px #ffffff, 0 0 22px rgba(34, 211, 238, 0.55);
+      z-index: 25;
+    }
+
+    .node.dimmed {
+      opacity: 0.22;
+    }
+
+    .edge-group {
+      transition: opacity 0.2s ease;
+    }
+
+    .edge-group.dimmed {
+      opacity: 0.12;
+    }
+
+    /* Semantic Node Themes (High Contrast) */
+    .theme-frontend { border: 1.5px solid var(--c-frontend); }
+    .theme-frontend .node-inner { background: var(--c-frontend-bg); }
+    .theme-frontend:hover { box-shadow: 0 0 18px rgba(34, 211, 238, 0.4); }
+
+    .theme-backend { border: 1.5px solid var(--c-backend); }
+    .theme-backend .node-inner { background: var(--c-backend-bg); }
+    .theme-backend:hover { box-shadow: 0 0 18px rgba(52, 211, 153, 0.4); }
+
+    .theme-db { border: 1.5px solid var(--c-db); }
+    .theme-db .node-inner { background: var(--c-db-bg); }
+    .theme-db:hover { box-shadow: 0 0 18px rgba(167, 139, 250, 0.45); }
+
+    .theme-cloud { border: 1.5px solid var(--c-cloud); }
+    .theme-cloud .node-inner { background: var(--c-cloud-bg); }
+    .theme-cloud:hover { box-shadow: 0 0 18px rgba(251, 191, 36, 0.4); }
+
+    .theme-sec { border: 1.5px solid var(--c-sec); }
+    .theme-sec .node-inner { background: var(--c-sec-bg); }
+    .theme-sec:hover { box-shadow: 0 0 18px rgba(251, 113, 133, 0.45); }
+
+    .theme-bus { border: 1.5px solid var(--c-bus); }
+    .theme-bus .node-inner { background: var(--c-bus-bg); }
+    .theme-bus:hover { box-shadow: 0 0 18px rgba(251, 146, 60, 0.45); }
+
+    .theme-ext { border: 1.5px solid var(--c-ext); }
+    .theme-ext .node-inner { background: var(--c-ext-bg); }
+    .theme-ext:hover { box-shadow: 0 0 18px rgba(203, 213, 225, 0.35); }
+
+    .node-icon {
+      width: 30px;
+      height: 30px;
+      flex-shrink: 0;
+      object-fit: contain;
+      filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.6));
+    }
+
+    .node-text {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .node-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: #ffffff;
+      line-height: 1.25;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .node-sub {
+      font-size: 9px;
+      color: #e2e8f0;
+      line-height: 1.25;
+    }
+
+    .node-badge {
+      display: inline-block;
+      margin-top: 2px;
+      font-size: 8px;
+      font-weight: 600;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(2, 6, 23, 0.72);
+      color: #fde68a;
+      border: 1px solid rgba(251, 191, 36, 0.45);
+      width: fit-content;
+    }
+
+    .node-badge.sec {
+      color: #fecdd3;
+      border-color: rgba(251, 113, 133, 0.6);
+    }
+
+    /* Interactive Inspector Bar */
+    .inspector {
+      margin-top: 14px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-left: 4px solid var(--c-frontend);
+      border-radius: 8px;
+      padding: 12px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .inspector-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #ffffff;
+      margin-bottom: 4px;
+    }
+
+    .inspector-desc {
+      font-size: 11px;
+      color: var(--text-secondary);
+      line-height: 1.5;
+      max-width: 960px;
+    }
+
+    .inspector-meta {
+      font-size: 10.5px;
+      color: var(--c-frontend);
+      background: rgba(8, 51, 68, 0.6);
+      border: 1px solid rgba(34, 211, 238, 0.4);
+      padding: 4px 8px;
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+
+    /* Summary Cards */
+    .cards-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      margin-top: 16px;
+    }
+
+    @media (max-width: 960px) {
+      .cards-grid { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 16px;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .card-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+    }
+
+    .card h3 {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #ffffff;
+    }
+
+    .card ul {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      line-height: 1.45;
+    }
+
+    .card li strong {
+      color: #ffffff;
+    }
+
+    .footer {
+      margin-top: 16px;
+      padding-top: 12px;
+      border-top: 1px solid #1e293b;
+      display: flex;
+      justify-content: space-between;
+      font-size: 10.5px;
+      color: var(--text-muted);
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    @media print {
+      .toolbar, .filter-bar { display: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div id="report-container" class="container">
+    <!-- Header -->
+    <div class="header">
+      <div class="title-group">
+        <div class="title-row">
+          <div class="pulse-dot"></div>
+          <h1>j DB Forensic — MSSQL 2025 Dual-Stream Forensic Architecture</h1>
+        </div>
+        <div class="subtitle">
+          Repo: jp/j-db-forensic · Target: AB ERP 5.X [ABXM5000] on SQL Server 2025 Express · Domain: j.com (Pure On-Premises LAN)
+        </div>
+      </div>
+
+      <div class="toolbar" id="export-toolbar">
+        <div class="toolbar-actions">
+          <button class="toolbar-btn" onclick="copyAsImage()">📋 Copy</button>
+          <button class="toolbar-btn" onclick="downloadPNG()">🖼️ PNG</button>
+          <button class="toolbar-btn" onclick="downloadPDF()">📄 PDF</button>
+        </div>
+        <button class="toolbar-toggle" onclick="toggleToolbar()" title="Export options">⋯</button>
+      </div>
+    </div>
+
+    <!-- Interactive View Filter -->
+    <div class="filter-bar">
+      <span class="filter-label">View Filter:</span>
+      <button class="filter-pill active" data-filter="all" onclick="setFilter('all', this)">All Layers</button>
+      <button class="filter-pill" data-filter="capture" onclick="setFilter('capture', this)">Dual-Stream Capture</button>
+      <button class="filter-pill" data-filter="security" onclick="setFilter('security', this)">Read-Only Guardrails</button>
+      <button class="filter-pill" data-filter="offline" onclick="setFilter('offline', this)">Offline Analysis &amp; Synthesis</button>
+      <button class="filter-pill" data-filter="mes" onclick="setFilter('mes', this)">MES &amp; CNC Integration</button>
+    </div>
+
+    <!-- Main Interactive Diagram -->
+    <div class="diagram-card">
+      <div class="diagram-stage" id="diagram-stage">
+        <!-- SVG Layer: Grid, Boundaries, Connectors, Legend -->
+        <svg class="diagram-svg" viewBox="0 0 1240 820" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+              <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.6" />
+            </pattern>
+            <marker id="arrow-cyan" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#22d3ee" />
+            </marker>
+            <marker id="arrow-emerald" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#34d399" />
+            </marker>
+            <marker id="arrow-violet" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#a78bfa" />
+            </marker>
+            <marker id="arrow-rose" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#fb7185" />
+            </marker>
+            <marker id="arrow-amber" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#fbbf24" />
+            </marker>
+            <marker id="arrow-orange" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#fb923c" />
+            </marker>
+          </defs>
+
+          <!-- Background Grid -->
+          <rect width="1240" height="820" fill="#020617" />
+          <rect width="1240" height="820" fill="url(#grid)" />
+
+          <!-- ==================== ZONE BOUNDARIES ==================== -->
+          <!-- Zone 1: Client & AI Agent -->
+          <rect x="20" y="24" width="290" height="320" rx="12" fill="rgba(8, 51, 68, 0.14)" stroke="#22d3ee" stroke-width="1.5" stroke-dasharray="8,4" />
+          <text x="34" y="45" fill="#22d3ee" font-size="10.5" font-weight="700">1. Client &amp; AI Agent Layer (On-Prem)</text>
+
+          <!-- Zone 2: MSSQL 2025 Express Server -->
+          <rect x="345" y="24" width="535" height="320" rx="12" fill="rgba(76, 29, 149, 0.14)" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="8,4" />
+          <text x="360" y="45" fill="#c4b5fd" font-size="10.5" font-weight="700">2. On-Premises SQL Server 2025 Express (192.168.1.100:1433)</text>
+
+          <!-- Security Group around Prod DB -->
+          <rect x="362" y="60" width="250" height="268" rx="8" fill="rgba(136, 19, 55, 0.12)" stroke="#fb7185" stroke-width="1.4" stroke-dasharray="4,4" />
+          <text x="372" y="77" fill="#fda4af" font-size="9" font-weight="700">🔒 Prod Read-Only Zone (DENY DML/DDL)</text>
+
+          <!-- Zone 3: Forensic CLI Engine -->
+          <rect x="345" y="380" width="535" height="335" rx="12" fill="rgba(6, 78, 59, 0.14)" stroke="#34d399" stroke-width="1.5" stroke-dasharray="8,4" />
+          <text x="360" y="401" fill="#6ee7b7" font-size="10.5" font-weight="700">3. Forensic CLI Engine (erp_forensic · Python 3.10+ / Conda)</text>
+
+          <!-- Zone 4: Local Forensic Artifacts -->
+          <rect x="20" y="380" width="290" height="335" rx="12" fill="rgba(30, 41, 59, 0.25)" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="8,4" />
+          <text x="34" y="401" fill="#e2e8f0" font-size="10.5" font-weight="700">4. Local Artifacts &amp; Offline Analyzer</text>
+
+          <!-- Zone 5: Downstream MES & Knowledge Ecosystem -->
+          <rect x="915" y="24" width="305" height="691" rx="12" fill="rgba(120, 53, 15, 0.14)" stroke="#fbbf24" stroke-width="1.5" stroke-dasharray="8,4" />
+          <text x="930" y="45" fill="#fde68a" font-size="10.5" font-weight="700">5. Recipes &amp; Downstream MES / CNC</text>
+
+          <!-- ==================== CONNECTION ARROWS ==================== -->
+          <!-- Operator -> WarehousePC -->
+          <g class="edge-group" data-flows="capture">
+            <line x1="165" y1="128" x2="165" y2="162" stroke="#22d3ee" stroke-width="1.8" marker-end="url(#arrow-cyan)" />
+            <text x="173" y="149" fill="#67e8f9" font-size="8.5" font-weight="600">Run A1–E18 Actions</text>
+          </g>
+
+          <!-- WarehousePC -> [ABXM5000] -->
+          <g class="edge-group" data-flows="capture">
+            <path d="M 295 198 L 376 198" fill="none" stroke="#22d3ee" stroke-width="2" marker-end="url(#arrow-cyan)" />
+            <text x="335" y="190" fill="#67e8f9" font-size="8.5" font-weight="600" text-anchor="middle">LYS / LTSXM</text>
+          </g>
+
+          <!-- [ABXM5000] -> Extended Events -->
+          <g class="edge-group" data-flows="capture">
+            <line x1="487" y1="165" x2="487" y2="232" stroke="#a78bfa" stroke-width="1.8" marker-end="url(#arrow-violet)" />
+            <text x="495" y="203" fill="#ddd6fe" font-size="8.5" font-weight="600">XEvents (*.xel)</text>
+          </g>
+
+          <!-- [ABXM5000] -> [ABXM5000_SANDBOX] (.bak restore) -->
+          <g class="edge-group" data-flows="security offline">
+            <path d="M 596 125 L 642 125" fill="none" stroke="#a78bfa" stroke-width="1.6" stroke-dasharray="5,3" marker-end="url(#arrow-violet)" />
+            <text x="619" y="117" fill="#ddd6fe" font-size="7.5" text-anchor="middle">.bak Restore</text>
+          </g>
+
+          <!-- AI Agent -> Forensic CLI -->
+          <g class="edge-group" data-flows="capture offline">
+            <path d="M 295 292 L 325 292 L 325 450 L 360 450" fill="none" stroke="#22d3ee" stroke-width="1.8" marker-end="url(#arrow-cyan)" />
+            <text x="325" y="368" fill="#67e8f9" font-size="8" font-weight="600" text-anchor="middle">CLI Control</text>
+          </g>
+
+          <!-- Guard -> [ABXM5000] -->
+          <g class="edge-group" data-flows="security capture">
+            <path d="M 470 416 L 470 315" fill="none" stroke="#fb7185" stroke-width="2" stroke-dasharray="5,3" marker-end="url(#arrow-rose)" />
+            <text x="392" y="368" fill="#fda4af" font-size="8.5" font-weight="600">Read-Only SELECT / XE DDL</text>
+          </g>
+
+          <!-- Guard -> [ABXM5000_SANDBOX] -->
+          <g class="edge-group" data-flows="security offline">
+            <path d="M 750 416 L 750 176" fill="none" stroke="#fb7185" stroke-width="1.8" stroke-dasharray="5,3" marker-end="url(#arrow-rose)" />
+            <text x="758" y="290" fill="#fda4af" font-size="8.5" font-weight="600">verify-replay</text>
+            <text x="758" y="302" fill="#fda4af" font-size="8">(rollback-only)</text>
+          </g>
+
+          <!-- Guard -> Collection Modules -->
+          <g class="edge-group" data-flows="capture security">
+            <line x1="612" y1="478" x2="612" y2="508" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrow-emerald)" />
+          </g>
+
+          <!-- Collection -> Correlator -->
+          <g class="edge-group" data-flows="capture offline">
+            <line x1="510" y1="572" x2="510" y2="616" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrow-emerald)" />
+            <text x="444" y="598" fill="#6ee7b7" font-size="8.5">raw_events + diffs</text>
+          </g>
+
+          <!-- Correlator -> Synthesizer -->
+          <g class="edge-group" data-flows="offline">
+            <line x1="610" y1="656" x2="636" y2="656" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrow-emerald)" />
+          </g>
+
+          <!-- Collection/Correlator -> Local Artifacts -->
+          <g class="edge-group" data-flows="capture offline">
+            <path d="M 364 540 L 296 540" fill="none" stroke="#fb923c" stroke-width="1.8" marker-end="url(#arrow-orange)" />
+            <text x="330" y="532" fill="#fdba74" font-size="7.5" font-weight="600" text-anchor="middle">Lossless Save</text>
+          </g>
+
+          <!-- Local Artifacts -> Offline Analyzer -> Correlator -->
+          <g class="edge-group" data-flows="offline">
+            <line x1="165" y1="600" x2="165" y2="624" stroke="#fb923c" stroke-width="1.6" marker-end="url(#arrow-orange)" />
+            <path d="M 296 660 L 364 660" fill="none" stroke="#fb923c" stroke-width="1.8" stroke-dasharray="4,3" marker-end="url(#arrow-orange)" />
+            <text x="330" y="652" fill="#fdba74" font-size="7.5" font-weight="600" text-anchor="middle">Offline Slice</text>
+          </g>
+
+          <!-- Synthesizer -> Sanitized Recipes -->
+          <g class="edge-group" data-flows="offline mes">
+            <path d="M 862 656 L 896 656 L 896 115 L 932 115" fill="none" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrow-amber)" />
+            <text x="896" y="370" fill="#fde68a" font-size="8.5" font-weight="700" text-anchor="middle" transform="rotate(-90 896 370)">Sanitized SQL / SQLAlchemy Templates</text>
+          </g>
+
+          <!-- Recipes -> Data Schemas -->
+          <g class="edge-group" data-flows="mes">
+            <line x1="1068" y1="158" x2="1068" y2="196" stroke="#fbbf24" stroke-width="1.8" marker-end="url(#arrow-amber)" />
+          </g>
+
+          <!-- Data Schemas -> MES Backend -->
+          <g class="edge-group" data-flows="mes">
+            <line x1="1068" y1="274" x2="1068" y2="318" stroke="#fbbf24" stroke-width="1.8" marker-end="url(#arrow-amber)" />
+          </g>
+
+          <!-- MES Backend -> QC Buffer -> CNC/Frontend -->
+          <g class="edge-group" data-flows="mes">
+            <line x1="1068" y1="416" x2="1068" y2="454" stroke="#fb923c" stroke-width="1.8" marker-end="url(#arrow-orange)" />
+            <line x1="1068" y1="538" x2="1068" y2="578" stroke="#22d3ee" stroke-width="1.8" marker-end="url(#arrow-cyan)" />
+          </g>
+
+          <!-- MES Backend -> ERP Write-Back -->
+          <g class="edge-group" data-flows="mes">
+            <path d="M 935 365 L 880 365 L 880 212 L 605 212 L 605 168" fill="none" stroke="#fb923c" stroke-width="1.8" stroke-dasharray="6,4" marker-end="url(#arrow-orange)" />
+            <text x="742" y="204" fill="#fdba74" font-size="8" font-weight="700" text-anchor="middle">Batch Write-Back: BOMYZ / BMSLIP+SSLIP (Post-QC)</text>
+          </g>
+
+          <!-- ==================== LEGEND (STRICTLY OUTSIDE ALL BOUNDARIES) ==================== -->
+          <rect x="20" y="742" width="1200" height="58" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1.2" />
+          <text x="38" y="764" fill="#f8fafc" font-size="10.5" font-weight="700">LEGEND</text>
+
+          <rect x="38" y="774" width="14" height="10" rx="2" fill="rgba(8,51,68,0.65)" stroke="#22d3ee" stroke-width="1.5" />
+          <text x="58" y="783" fill="#e2e8f0" font-size="9">Client / UI / Agent</text>
+
+          <rect x="190" y="774" width="14" height="10" rx="2" fill="rgba(76,29,149,0.55)" stroke="#a78bfa" stroke-width="1.5" />
+          <text x="210" y="783" fill="#e2e8f0" font-size="9">MSSQL DB / XEvents</text>
+
+          <rect x="350" y="774" width="14" height="10" rx="2" fill="rgba(136,19,55,0.6)" stroke="#fb7185" stroke-width="1.5" />
+          <text x="370" y="783" fill="#e2e8f0" font-size="9">Security Guardrails</text>
+
+          <rect x="505" y="774" width="14" height="10" rx="2" fill="rgba(6,78,59,0.6)" stroke="#34d399" stroke-width="1.5" />
+          <text x="525" y="783" fill="#e2e8f0" font-size="9">Python Forensic Engine</text>
+
+          <rect x="680" y="774" width="14" height="10" rx="2" fill="rgba(251,146,60,0.35)" stroke="#fb923c" stroke-width="1.5" />
+          <text x="700" y="783" fill="#e2e8f0" font-size="9">Event Bus / QC Buffer</text>
+
+          <rect x="845" y="774" width="14" height="10" rx="2" fill="rgba(120,53,15,0.45)" stroke="#fbbf24" stroke-width="1.5" />
+          <text x="865" y="783" fill="#e2e8f0" font-size="9">Recipes / MES Target</text>
+
+          <line x1="1008" y1="779" x2="1038" y2="779" stroke="#fb7185" stroke-width="2" stroke-dasharray="4,3" />
+          <text x="1046" y="783" fill="#fda4af" font-size="9">Read-Only / Sandbox Path</text>
+        </svg>
+
+        <!-- ==================== HTML NODES (WITH RELATIVE <img src>) ==================== -->
+        <!-- Zone 1 Nodes -->
+        <div class="node theme-frontend" style="left: 36px; top: 62px; width: 258px; height: 66px;"
+             data-flows="capture"
+             data-title="Human-in-the-Loop Operator"
+             data-meta="Stages A–E · 18 Core Actions"
+             data-desc="Executes the forensic test matrix (A1–A4 inventory posting, B5–B8 in-house issue/return, C9–C12 routing/assembly, D13–D17 mixed CNC+subcontractor processing, E18 deliberate block probes) in AB ERP on WarehousePC.">
+          <div class="node-inner">
+            <img class="node-icon" src="/aws-svg-icons/Resource-Icons/Resource-Icons_01312024/Res_General-Icons/Res_48_Dark/Res_Authenticated-User_48_Dark.svg" alt="Operator" onerror="this.style.display='none'" />
+            <div class="node-text">
+              <div class="node-title">Human Operator</div>
+              <div class="node-sub">Human-in-the-Loop · A1–E18 Matrix</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="node theme-frontend" style="left: 36px; top: 164px; width: 258px; height: 74px;"
+             data-flows="capture"
+             data-title="WarehousePC — AB ERP 5.X Desktop UI"
+             data-meta="Host: WarehousePC · Logins: LYS, LTSXM"
+             data-desc="Packaged Windows ERP desktop client (no vendor API, no paid QC module; saving posts immediately). Extended Events filters strictly by client_hostname='WarehousePC' to isolate every read and write query.">
+          <div class="node-inner">
+            <img class="node-icon" src="/aws-svg-icons/Resource-Icons/Resource-Icons_01312024/Res_General-Icons/Res_48_Dark/Res_Client_48_Dark.svg" alt="WarehousePC" onerror="this.style.display='none'" />
+            <div class="node-text">
+              <div class="node-title">WarehousePC (AB ERP 5.X)</div>
+              <div class="node-sub">Desktop UI · Save = Immediate Post</div>
+              <span class="node-badge">Standalone On-Prem App</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="node theme-frontend" style="left: 36px; top: 258px; width: 258px; height: 70px;"
+             data-flows="capture offline"
+             data-title="AI Coding Agent & Repo Skills"
+             data-meta=".claude/skills/erp-forensic · erp-sandbox-verify"
+             data-desc="Drives the two-phase forensic workflow (write-first inspection for low token cost; on-demand offline read expansion for blocks/formulas) and automates sandbox equivalence verification.">
+          <div class="node-inner">
+            <img class="node-icon" src="/gcp-svg-icons/Agents/SVG/Agents-512-color.svg" alt="AI Agent" onerror="this.style.display='none'" />
+            <div class="node-text">
+              <div class="node-title">AI Agent (Claude / Gemini)</div>
+              <div class="node-sub">erp-forensic · erp-sandbox-verify</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Zone 2 Nodes -->
+        <div class="node theme-db" style="left: 378px; top: 88px; width: 218px; height: 78px;"
+             data-flows="capture security mes"
+             data-title="Production DB [ABXM5000] (Strictly Read-Only)"
+             data-meta="MSSQL 2025 Express (17.0.1155.3)"
+             data-desc="Live AB ERP database hosting core tables (BMSLIP, SSLIP, BOMTZC, BOMYZ, ) and *_JEXTENDED triggers. Protected by db_dader + hard DENY INSERT/UPDATE/DELETE/ALTER for j-forensic.">
+          <div class="node-inner">
+            <img class="node-icon" src="/aws-svg-icons/Resource-Icons/Resource-Icons_01312024/Res_General-Icons/Res_48_Dark/Res_Database_48_Dark.svg" alt="Prod DB" onerror="this.style.display='none'" />
+            <div class="node-text">
+              <div class="node-title">[ABXM5000] Production DB</div>
+              <div class="node-sub">BMSLIP · SSLIP · BOMYZ · </div>
+              <span class="node-badge sec">STRICTLY READ-ONLY</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="node theme-bus" style="left: 378px; top: 236px; width: 218px; height: 78px;"
+             data-flows="capture security"
+             data-title="Extended Events [j-erp_forensic]"
+             data-meta="MAX_DURATION=10m · package0.event_file"
+             data-desc="Captures sql_batch_completed, rpc_completed, sp_statement_completed, sql_transaction, and lock_acquired (OBJECT X/IX/SIX/UIX) with TRACK_CAUSALITY=ON and 10-minute auto-shutoff writing to *.xel.">
+          <div class="node-inner">
+            <img class="node-icon" src="/aws-svg-icons/Resource-Icons/Resource-Icons_01312024/Res_General-Icons/Res_48_Dark/Res_Logs_48_Dark.svg" alt="XEvents" onerror="this.style.display='none'" />
+            <div class="node-text">
+              <div class="node-title">Extended Events (*.xel)</div>
+              <div class="node-sub">TRACK_CAUSALITY · Lock &amp; Tx Stream</div>
+              <span class="node-badge">MAX_DURATION 10m</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="node theme-db" style="left: 644px; top: 88px; width: 218px; height: 86px;"
+             data-flows="security offline"
+             data-title="Sandbox DB [ABXM5000_SANDBOX]"
+             data-meta="db_owner (Sandbox Only) · verify-replay"
+             data-desc="Isolated test database restored from a production .bak backup. Grants db_owner to j-forensic exclusively here for verify-replay --rollback-only equivalence testing against ABERP_CORE tables.">
+          <div class="node-inner">
+            <img class="node-icon" src="/aws-svg-icons/Resource-Icons/Resource-Icons_01312024/Res_General-Icons/Res_48_Dark/Res_Database_48_Dark.svg" alt="Sandbox DB" onerror="this.style.display='none'" />
+            <div class="node-text">
+              <div class="node-title">[ABXM5000_SANDBOX]</div>
+              <div class="node-sub">.bak Restore · Equivalence Replay</div>
+              <span class="node-badge">db_owner Isolated</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Zone 3 Nodes (Forensic CLI Engine) -->
+        <div class="node theme-sec" style="left: 364px; top: 416px; width: 498px; height: 62px;"
+             data-flows="security capture offline"
+             data-title="Mechanical Read-Only Guard (guard.py + 00_create_forensic_login.sql)"
+             data-meta="pyodbc · ODBC Driver 18 · Zero-Write Guarantee"
+             data-desc="GuardedProdConnection enforces READ UNCOMMITTED + LOCK_TIMEOUT 3000 and regex-blocks all DML/DDL and multi-statement batches. GuardedSandboxConnection validates SELECT DB_NAME() to prevent accidental prod writes.">
+          <div class="node-inner">
+            <img class="node-icon" src="/aws-svg-icons/Resource-Icons/Resource-Icons_01312024/Res_General-Icons/Res_48_Dark/Res_Shield_48_Dark.svg" alt="Guard" onerror="this.style.display='none'" />
+            <div class="node-text">
+              <div class="node-title">Mechanical Guard (guard.py · GuardedProd / GuardedSandbox)</div>
+              <div class="node-sub">SQL DENY DML/DDL · Statement Allowlist · READ UNCOMMITTED · LOCK_TIMEOUT 3000 · pyodbc</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Pure Rounded-Rect Independent Python Modules -->
+        <div class="node theme-backend" style="left: 364px; top: 510px; width: 158px; height: 62px;"
+             data-flows="capture"
+             data-title="Static Catalog Inspector (catalog.py)"
+             data-meta="CLI: inspect-catalog"
+             data-desc="Queries sys.tables, sys.triggers, sys.objects, and sys.sql_modules to classify ABERP_CORE, j-EXTENDED, and WITH ENCRYPTION objects into catalog.json.">
+          <div class="node-inner centered">
+            <div class="node-title">catalog.py</div>
+            <div class="node-sub">Static Schema &amp; Triggers</div>
+          </div>
+        </div>
+
+        <div class="node theme-backend" style="left: 534px; top: 510px; width: 158px; height: 62px;"
+             data-flows="capture"
+             data-title="Extended Events Controller (xevents.py)"
+             data-meta="CLI: capture start/stop · cleanup"
+             data-desc="Manages [j-erp_forensic] session lifecycle, parses *.xel XML via sys.fn_xe_file_target_read_file, and archives 100% lossless events to raw_events.jsonl.">
+          <div class="node-inner centered">
+            <div class="node-title">xevents.py</div>
+            <div class="node-sub">XE Lifecycle &amp; XML Parser</div>
+          </div>
+        </div>
+
+        <div class="node theme-backend" style="left: 704px; top: 510px; width: 158px; height: 62px;"
+             data-flows="capture offline"
+             data-title="Scoped Snapshot Differ (snapshot.py)"
+             data-meta="WITH (NOLOCK) · REPLACED_DELETE_INSERT"
+             data-desc="Takes pre/post NOLOCK snapshots scoped by SK_NO/MP_NO/SP_NO on candidate & locked tables, computing column diffs and detecting in-tx DELETE+INSERT replacements.">
+          <div class="node-inner centered">
+            <div class="node-title">snapshot.py</div>
+            <div class="node-sub">Pre/Post NOLOCK Differ</div>
+          </div>
+        </div>
+
+        <div class="node theme-backend" style="left: 364px; top: 618px; width: 244px; height: 76px;"
+             data-flows="capture offline"
+             data-title="Dual-Stream Correlator (correlator.py)"
+             data-meta="sqlglot AST Fingerprint · Dual-Stream"
+             data-desc="Applies 60s idle noise calibration and sqlglot T-SQL AST fingerprinting to emit Stream 1 (write_call_tree.jsonl retaining in-tx SELECTs) and Stream 2 (read_queries.jsonl classified into CONFIG_READ / PRE_WRITE_CHECK / POST_WRITE_REFRESH).">
+          <div class="node-inner">
+            <img class="node-icon" src="/aws-svg-icons/Resource-Icons/Resource-Icons_01312024/Res_General-Icons/Res_48_Dark/Res_Magnifying-Glass_48_Dark.svg" alt="Correlator" onerror="this.style.display='none'" />
+            <div class="node-text">
+              <div class="node-title">correlator.py (Dual-Stream)</div>
+              <div class="node-sub">Write Tree + Classified Reads</div>
+              <span class="node-badge">sqlglot AST Fingerprint</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="node theme-backend" style="left: 638px; top: 618px; width: 224px; height: 76px;"
+             data-flows="offline mes"
+             data-title="SQL Synthesizer (synthesizer.py)"
+             data-meta="sp_executesql Unwrap · SQLAlchemy 2.0"
+             data-desc="Unwraps sp_executesql RPCs, parameterizes literals with sqlglot, strips *_JEXTENDED trigger side-effects, and emits atomic replay_template.sql + async SQLAlchemy 2.0 replay_fn.py.">
+          <div class="node-inner">
+            <img class="node-icon" src="/aws-svg-icons/Resource-Icons/Resource-Icons_01312024/Res_General-Icons/Res_48_Dark/Res_Gear_48_Dark.svg" alt="Synthesizer" onerror="this.style.display='none'" />
+            <div class="node-text">
+              <div class="node-title">synthesizer.py (Synthesizer)</div>
+              <div class="node-sub">Strips *_JEXTENDED Triggers</div>
+              <span class="node-badge">SQL / SQLAlchemy 2.0</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Zone 4 Nodes (Local Artifacts) -->
+        <div class="node theme-ext" style="left: 36px; top: 420px; width: 258px; height: 64px;"
+             data-flows="capture offline"
+             data-title="Catalog & Noise Allowlist (forensics/)"
+             data-meta="catalog.json · noise_allowlist.json"
+             data-desc="Stores one-time static schema/trigger inventory (catalog.json / catalog_summary.md) and 60-second idle background SQL fingerprint allowlist (noise_allowlist.json).">
+          <div class="node-inner centered">
+            <div class="node-title">forensics/catalog &amp; allowlist</div>
+            <div class="node-sub">catalog.json · noise_allowlist.json</div>
+          </div>
+        </div>
+
+        <div class="node theme-ext" style="left: 36px; top: 506px; width: 258px; height: 94px;"
+             data-flows="capture offline"
+             data-title="Lossless Session Archive (forensics/sessions/<ID>/)"
+             data-meta="raw_events.jsonl · Dual Streams · Replay"
+             data-desc="Persists raw_events.jsonl, write_call_tree.jsonl, read_queries.jsonl, row_diffs.json, summary.md, replay_template.sql, and replay_fn.py locally (strictly git-ignored).">
+          <div class="node-inner centered">
+            <div class="node-title">forensics/sessions/&lt;SESSION_ID&gt;/</div>
+            <div class="node-sub">raw_events.jsonl (100% Lossless)</div>
+            <div class="node-sub">write_call_tree · read_queries · row_diffs</div>
+            <div class="node-sub">summary.md · replay_template.sql / .py</div>
+          </div>
+        </div>
+
+        <div class="node theme-bus" style="left: 36px; top: 626px; width: 258px; height: 68px;"
+             data-flows="offline"
+             data-title="Offline Re-Analyzer (erp-forensic analyze)"
+             data-meta="< 0.1s · Zero SQL Server Connection"
+             data-desc="Re-slices raw_events.jsonl offline (--view write|read|blocked|all, --include-noise) in under 100ms, eliminating the need to re-run ERP actions on WarehousePC.">
+          <div class="node-inner centered">
+            <div class="node-title">Offline Analyzer (analyze CLI)</div>
+            <div class="node-sub">&lt;0.1s Re-slice · Zero DB Connection</div>
+          </div>
+        </div>
+
+        <!-- Zone 5 Nodes (Downstream Ecosystem) -->
+        <div class="node theme-cloud" style="left: 934px; top: 72px; width: 268px; height: 86px;"
+             data-flows="offline mes"
+             data-title="Sanitized ERP Recipes (docs/erp-recipes/)"
+             data-meta="GitHub Versioned · Stages A–E + X01–X07"
+             data-desc="Version-controlled, sanitized forensic recipes covering Stages A–E (18 core actions) and cross-cutting patterns (X01–X07: numbering, locks, recompute, scrap, close/reopen, warnings/blocks).">
+          <div class="node-inner">
+            <img class="node-icon" src="/aws-svg-icons/Resource-Icons/Resource-Icons_01312024/Res_General-Icons/Res_48_Dark/Res_Documents_48_Dark.svg" alt="Recipes" onerror="this.style.display='none'" />
+            <div class="node-text">
+              <div class="node-title">docs/erp-recipes/ (GitHub)</div>
+              <div class="node-sub">Stages A–E (18 Actions) + X01–X07</div>
+              <span class="node-badge">Sanitized &amp; Versioned</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="node theme-cloud" style="left: 934px; top: 198px; width: 268px; height: 76px;"
+             data-flows="mes"
+             data-title="ERP Schema Knowledge Sink (j-data-schemas)"
+             data-meta="Companion Repo · Table & Formula Docs"
+             data-desc="Central repository maintaining AB ERP table semantics (tables_definitions.md / lytable_md/*.md), inventory availability formulas (@wd_AMT/@wd_AMTOK), and costing rules.">
+          <div class="node-inner centered">
+            <div class="node-title">j-data-schemas</div>
+            <div class="node-sub">ERP Table Semantics &amp; Formula Sink</div>
+          </div>
+        </div>
+
+        <div class="node theme-cloud" style="left: 934px; top: 320px; width: 268px; height: 96px;"
+             data-flows="mes"
+             data-title="MES Backend Consumer (j-mes / pythonportal)"
+             data-meta="SQLAlchemy 2.0 · Consolidated Batch Write-Back"
+             data-desc="Consumes synthesized SQLAlchemy 2.0 templates and pre-write validation SQL. Never writes per CNC M30 pulse; batches consolidated slips (BOMYZ transfer for mid-ops, BMSLIP+SSLIP receipt for final op, scrap to Y99).">
+          <div class="node-inner">
+            <img class="node-icon" src="/aws-svg-icons/Resource-Icons/Resource-Icons_01312024/Res_General-Icons/Res_48_Dark/Res_Generic-Application_48_Dark.svg" alt="MES Backend" onerror="this.style.display='none'" />
+            <div class="node-text">
+              <div class="node-title">pythonportal / j-mes</div>
+              <div class="node-sub">MES Backend · Batch ERP Write-Back</div>
+              <span class="node-badge">SQLAlchemy 2.0 Consumer</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="node theme-bus" style="left: 934px; top: 456px; width: 268px; height: 82px;"
+             data-flows="mes"
+             data-title="MES Pending QC Lot Buffer"
+             data-meta="IPQC / FQC Gate · Replaces Paid ERP QC Module"
+             data-desc="Bridges the gap of having no paid AB QC module: non-QC stations batch-write directly to ERP, while IPQC/FQC stations buffer in Pending QC Lot until QA approves good/scrap quantities.">
+          <div class="node-inner centered">
+            <div class="node-title">MES Pending QC Lot Buffer</div>
+            <div class="node-sub">Auto-Pass vs. IPQC/FQC Approval Gate</div>
+            <span class="node-badge">Intermediate State Gate</span>
+          </div>
+        </div>
+
+        <div class="node theme-ext" style="left: 934px; top: 580px; width: 268px; height: 112px;"
+             data-flows="mes"
+             data-title="Shop-Floor CNC Telemetry & MES Frontend"
+             data-meta="staffportal-frontend · FANUC CNC · Subcontractors"
+             data-desc="staffportal-frontend provides operator & QA workflows; real-time FANUC CNC M30 telemetry writes to MES_* tables, coordinating hybrid in-house CNC (AD_PFG=0) and subcontractor (AD_PFG=1) routing.">
+          <div class="node-inner centered">
+            <div class="node-title">Shop-Floor CNC &amp; MES Frontend</div>
+            <div class="node-sub">staffportal-frontend (Web UI)</div>
+            <div class="node-sub">FANUC CNC (M30 Polling → MES_*)</div>
+            <div class="node-sub">Hybrid: In-House (0) + Subcontract (1)</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Interactive Detail Inspector -->
+    <div class="inspector" id="inspector">
+      <div>
+        <div class="inspector-title" id="inspector-title">💡 Click any component in the diagram above to inspect technical details</div>
+        <div class="inspector-desc" id="inspector-desc">
+          Supports interactive node inspection and flow filtering (All Layers / Dual-Stream Capture / Read-Only Guardrails / Offline Analysis &amp; Synthesis / MES &amp; CNC Integration). Use the top-right "⋯" menu to copy or export high-DPI PNG / PDF.
+        </div>
+      </div>
+      <div class="inspector-meta" id="inspector-meta">Interactive Mode</div>
+    </div>
+
+    <!-- Summary Cards -->
+    <div class="cards-grid">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot" style="background: var(--c-sec);"></div>
+          <h3>Dual-Layer Mechanical Read-Only Safety</h3>
+        </div>
+        <ul>
+          <li>• <strong>SQL Layer</strong>: Dedicated <code>j-forensic</code> login (non-sysadmin) with hard <code>DENY INSERT/UPDATE/DELETE/ALTER</code> on <code>[ABXM5000]</code>.</li>
+          <li>• <strong>App Layer</strong>: <code>guard.py</code> enforces <code>READ UNCOMMITTED</code>, statement allowlisting, and <code>MAX_DURATION=10m</code> auto-shutoff.</li>
+          <li>• <strong>Sandbox Isolation</strong>: Write equivalence tests run strictly on <code>[ABXM5000_SANDBOX]</code> with <code>--rollback-only</code>.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot" style="background: var(--c-backend);"></div>
+          <h3>Lossless Dual-Stream Capture &amp; Offline Slice</h3>
+        </div>
+        <ul>
+          <li>• <strong>Lossless Archive</strong>: Persists 100% of captured events into <code>raw_events.jsonl</code> so no read or block is ever lost.</li>
+          <li>• <strong>Write/Read Split</strong>: Default low-noise <code>write_call_tree.jsonl</code> view; expands deduplicated <code>read_queries.jsonl</code> on demand for blocks (E18) or formulas.</li>
+          <li>• <strong>Zero Re-Capture Cost</strong>: <code>erp-forensic analyze</code> re-slices views offline in &lt;0.1s with no DB connection.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot" style="background: var(--c-cloud);"></div>
+          <h3>ERP → MES → CNC Integration Blueprint</h3>
+        </div>
+        <ul>
+          <li>• <strong>Two-Tier Work Orders</strong>: Processing WO <code>'9'</code> (hybrid CNC + subcontractor) and In-House WO <code>'5'</code> (assembly).</li>
+          <li>• <strong>QC Gate Buffer</strong>: MES <code>Pending QC Lot</code> compensates for missing vendor QC module and immediate ERP posting.</li>
+          <li>• <strong>Consolidated Write-Back</strong>: Mid-op writes <code>BOMYZ</code> transfers; final op writes <code>BMSLIP+SSLIP</code> receipts—never per <code>M30</code> pulse.</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- Footer -->
+    <div class="footer">
+      <span>j Precision Machinery (j.com) · jp/j-db-forensic</span>
+      <span>Icons: relative paths from Google Drive architecture_icons · Pure On-Premises Architecture</span>
+    </div>
+  </div>
+
+  <script>
+    // Interactive Node Selection
+    const nodes = document.querySelectorAll('.node');
+    const edges = document.querySelectorAll('.edge-group');
+    const inspTitle = document.getElementById('inspector-title');
+    const inspDesc = document.getElementById('inspector-desc');
+    const inspMeta = document.getElementById('inspector-meta');
+
+    nodes.forEach(node => {
+      node.addEventListener('click', () => {
+        nodes.forEach(n => n.classList.remove('selected'));
+        node.classList.add('selected');
+        inspTitle.textContent = node.dataset.title || '';
+        inspDesc.textContent = node.dataset.desc || '';
+        inspMeta.textContent = node.dataset.meta || '';
+      });
+    });
+
+    // Interactive Flow Filter
+    function setFilter(flow, btn) {
+      document.querySelectorAll('.filter-pill').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+
+      nodes.forEach(node => {
+        if (flow === 'all') {
+          node.classList.remove('dimmed');
+        } else {
+          const list = (node.dataset.flows || '').split(' ');
+          node.classList.toggle('dimmed', !list.includes(flow));
+        }
+      });
+
+      edges.forEach(edge => {
+        if (flow === 'all') {
+          edge.classList.remove('dimmed');
+        } else {
+          const list = (edge.dataset.flows || '').split(' ');
+          edge.classList.toggle('dimmed', !list.includes(flow));
+        }
+      });
+    }
+
+    // Export Toolbar Logic (architecture-diagram skill built-in)
+    function toggleToolbar() {
+      document.getElementById('export-toolbar').classList.toggle('open');
+    }
+
+    async function captureCanvas() {
+      const el = document.getElementById('report-container');
+      const rect = el.getBoundingClientRect();
+      const pad = 32;
+      return html2canvas(document.body, {
+        backgroundColor: '#020617',
+        scale: 2,
+        useCORS: true,
+        x: Math.max(0, rect.left + window.scrollX - pad),
+        y: Math.max(0, rect.top + window.scrollY - pad),
+        width: rect.width + pad * 2,
+        height: rect.height + pad * 2,
+        ignoreElements: (node) => node.classList && (node.classList.contains('toolbar') || node.classList.contains('filter-bar'))
+      });
+    }
+
+    async function copyAsImage() {
+      try {
+        const canvas = await captureCanvas();
+        canvas.toBlob(async (blob) => {
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+          alert('High-DPI architecture diagram copied to clipboard!');
+        });
+      } catch (err) {
+        alert('Copy failed (requires https/localhost secure context): ' + err.message);
+      }
+    }
+
+    async function downloadPNG() {
+      const canvas = await captureCanvas();
+      const link = document.createElement('a');
+      link.download = 'j-db-forensic-architecture-en.png';
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+    }
+
+    async function downloadPDF() {
+      const canvas = await captureCanvas();
+      const imgData = canvas.toDataURL('image/png');
+      const { jsPDF } = window.jspdf;
+      const pdf = new jsPDF({
+        orientation: canvas.width > canvas.height ? 'landscape' : 'portrait',
+        unit: 'px',
+        format: [canvas.width / 2, canvas.height / 2]
+      });
+      pdf.addImage(imgData, 'PNG', 0, 0, canvas.width / 2, canvas.height / 2);
+      pdf.save('j-db-forensic-architecture-en.pdf');
+    }
+  </script>
+</body>
+</html>
